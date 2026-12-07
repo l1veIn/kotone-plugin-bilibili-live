@@ -1,0 +1,21 @@
+{
+  "name": "@kotone-plugins/bilibili-live",
+  "version": "0.2.0",
+  "description": "连接 B站直播间，实时接收弹幕、醒目留言、礼物与上舰事件，支持播报、点歌联动与自动发弹幕回复",
+  "license": "MIT",
+  "kotone": {
+    "id": "bilibili-live",
+    "command": "kotone-plugin-bilibili-live.exe",
+    "args": []
+  },
+  "files": [
+    "plugin.toml",
+    "README.md",
+    "messages",
+    "skills",
+    "automations",
+    "app",
+    "bin",
+    "kotone-plugin-bilibili-live.exe"
+  ]
+}

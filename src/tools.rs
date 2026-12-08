@@ -3,7 +3,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::client::BiliClient;
-use crate::state::parse_room_id_value;
+use crate::state::parse_room_id_input;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolOutput {
@@ -44,17 +44,8 @@ pub async fn call(
 
 async fn connect(client: &BiliClient, args: &Map<String, Value>) -> ToolOutcome {
     let room_override = match args.get("roomId") {
-        Some(v) if !v.is_null() => match parse_room_id_value(v) {
-            Some(id) => Some(id),
-            None => {
-                if v.as_str().is_some_and(|s| s.trim().is_empty()) {
-                    None
-                } else {
-                    return Err("参数 roomId 格式不正确，请传入正整数直播间号".to_string());
-                }
-            }
-        },
-        _ => None,
+        Some(v) => parse_room_id_input(v)?,
+        None => None,
     };
 
     let state = client.connect(room_override).await?;
@@ -138,7 +129,10 @@ async fn send(client: &BiliClient, args: &Map<String, Value>) -> ToolOutcome {
     let Some(text) = args.get("text").and_then(Value::as_str) else {
         return Err("缺少参数 text（弹幕内容）".to_string());
     };
-    let room_override = args.get("roomId").and_then(parse_room_id_value);
+    let room_override = match args.get("roomId") {
+        Some(v) => parse_room_id_input(v)?,
+        None => None,
+    };
     let result = client.send_danmaku(text, room_override).await?;
     Ok(ToolOutput {
         text: format!("已发送弹幕到直播间 #{}", result["roomId"]),

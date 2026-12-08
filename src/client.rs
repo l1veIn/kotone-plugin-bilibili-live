@@ -20,10 +20,74 @@ use crate::state::{parse_cookie_field, push_recent, BiliConfig, BiliState, FeedE
 use crate::wbi::{extract_key_stem, sign_wbi};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const BILI_RISK_352_MSG: &str =
+    "B站触发匿名风控（-352）：请在「插件设置」填写浏览器登录后的 B站 Cookie 后重试";
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const COMBO_FLUSH_INTERVAL: Duration = Duration::from_millis(300);
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+fn truncate_snippet(raw: &str, max_chars: usize) -> String {
+    let compact: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return "<空响应>".to_string();
+    }
+    let mut out: String = compact.chars().take(max_chars).collect();
+    if compact.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+pub(crate) fn parse_http_json_response(
+    context: &str,
+    status: reqwest::StatusCode,
+    raw: &str,
+) -> Result<Value, String> {
+    let snippet = truncate_snippet(raw, 180);
+    if !status.is_success() {
+        return Err(format!("{context}失败（HTTP {}）：{snippet}", status.as_u16()));
+    }
+    serde_json::from_str::<Value>(raw).map_err(|e| {
+        format!(
+            "{context}响应解析失败（HTTP {}，{e}）：{snippet}",
+            status.as_u16()
+        )
+    })
+}
+
+async fn read_json_response(resp: reqwest::Response, context: &str) -> Result<Value, String> {
+    let status = resp.status();
+    let raw = resp
+        .text()
+        .await
+        .map_err(|e| format!("{context}读取响应失败（HTTP {}）：{e}", status.as_u16()))?;
+    parse_http_json_response(context, status, &raw)
+}
+
+pub(crate) fn format_bili_api_error(context: &str, code: i64, msg: &str) -> String {
+    if code == -352 {
+        return BILI_RISK_352_MSG.to_string();
+    }
+    format!("{context}（code={code}）：{msg}")
+}
+
+fn merge_cookie_with_buvid3(cookie_opt: Option<&str>, buvid: Option<&str>) -> Option<String> {
+    let clean_buvid = buvid.map(str::trim).filter(|s| !s.is_empty());
+    match cookie_opt.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) => {
+            if parse_cookie_field(c, "buvid3").is_some() {
+                Some(c.to_string())
+            } else if let Some(b) = clean_buvid {
+                let prefix = c.trim_end_matches(';').trim_end();
+                Some(format!("{prefix}; buvid3={b}"))
+            } else {
+                Some(c.to_string())
+            }
+        }
+        None => clean_buvid.map(|b| format!("buvid3={b}")),
+    }
+}
 
 pub trait BridgeSink: Send + Sync + 'static {
     fn patch_state(&self, patch: Value);
@@ -119,6 +183,10 @@ impl BiliClient {
 
     pub fn set_sink(&self, sink: Arc<dyn BridgeSink>) {
         self.inner.lock().unwrap_or_else(|p| p.into_inner()).sink = Some(sink);
+    }
+
+    pub fn clear_sink(&self) {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).sink = None;
     }
 
     pub fn config(&self) -> BiliConfig {
@@ -370,10 +438,7 @@ impl BiliClient {
             .await
             .map_err(|e| format!("发送弹幕请求失败：{e}"))?;
 
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("解析发送弹幕返回失败：{e}"))?;
+        let body = read_json_response(resp, "发送弹幕").await?;
         let code = body.get("code").and_then(Value::as_i64).unwrap_or(-1);
         if code != 0 {
             let msg = body
@@ -381,7 +446,7 @@ impl BiliClient {
                 .or_else(|| body.get("msg"))
                 .and_then(Value::as_str)
                 .unwrap_or("未知错误");
-            return Err(format!("发送弹幕失败（code={code}）：{msg}"));
+            return Err(format_bili_api_error("发送弹幕失败", code, msg));
         }
 
         Ok(json!({
@@ -400,17 +465,18 @@ impl BiliClient {
             .send()
             .await
             .map_err(|e| format!("获取直播间信息失败：{e}"))?;
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("解析直播间信息失败：{e}"))?;
+        let body = read_json_response(resp, "获取直播间信息").await?;
         let code = body.get("code").and_then(Value::as_i64).unwrap_or(-1);
         if code != 0 {
             let msg = body
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("房间不存在或接口拒绝");
-            return Err(format!("获取直播间 {room_id} 失败（code={code}）：{msg}"));
+            return Err(format_bili_api_error(
+                &format!("获取直播间 {room_id} 失败"),
+                code,
+                msg,
+            ));
         }
         let data = body.get("data").ok_or("直播间响应缺少 data 字段")?;
         let real_room_id = data
@@ -448,10 +514,10 @@ impl BiliClient {
             .send()
             .await
             .map_err(|e| format!("获取 WBI 签名信息失败：{e}"))?;
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("解析 WBI 响应失败：{e}"))?;
+        let body = read_json_response(resp, "获取 WBI 签名信息").await?;
+        if body.get("code").and_then(Value::as_i64) == Some(-352) {
+            return Err(BILI_RISK_352_MSG.to_string());
+        }
         let data = body.get("data").ok_or("nav 响应缺少 data")?;
         let img_url = data
             .pointer("/wbi_img/img_url")
@@ -475,7 +541,11 @@ impl BiliClient {
             .send()
             .await
             .ok()?;
-        let body: Value = resp.json().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let raw = resp.text().await.ok()?;
+        let body: Value = serde_json::from_str(&raw).ok()?;
         body.pointer("/data/b_3")
             .and_then(Value::as_str)
             .map(str::to_string)
@@ -491,11 +561,7 @@ impl BiliClient {
         if buvid.is_none() {
             buvid = self.fetch_buvid3().await;
         }
-        let effective_cookie = match (cookie_opt.as_deref(), buvid.as_deref()) {
-            (Some(c), _) if !c.trim().is_empty() => Some(c.to_string()),
-            (_, Some(b)) => Some(format!("buvid3={b}")),
-            _ => None,
-        };
+        let effective_cookie = merge_cookie_with_buvid3(cookie_opt.as_deref(), buvid.as_deref());
 
         let room_str = real_room_id.to_string();
         let (_, signed_query) = sign_wbi(
@@ -505,12 +571,16 @@ impl BiliClient {
             now_unix_secs(),
         );
         let url = format!(
-            "https://api.live.bilibili.com/xlive/web-interface/v1/index/getDanmuInfo?{signed_query}"
+            "https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo?{signed_query}"
         );
-        let mut req = self.http.get(&url).header(
-            "Referer",
-            format!("https://live.bilibili.com/{real_room_id}"),
-        );
+        let mut req = self
+            .http
+            .get(&url)
+            .header(
+                "Referer",
+                format!("https://live.bilibili.com/{real_room_id}"),
+            )
+            .header("Origin", "https://live.bilibili.com");
         if let Some(c) = effective_cookie.as_deref() {
             req = req.header("Cookie", c);
         }
@@ -518,17 +588,14 @@ impl BiliClient {
             .send()
             .await
             .map_err(|e| format!("获取弹幕服务器地址失败：{e}"))?;
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("解析弹幕服务器响应失败：{e}"))?;
+        let body = read_json_response(resp, "获取弹幕服务器").await?;
         let code = body.get("code").and_then(Value::as_i64).unwrap_or(-1);
         if code != 0 {
             let msg = body
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("getDanmuInfo 错误");
-            return Err(format!("获取弹幕服务器失败（code={code}）：{msg}"));
+            return Err(format_bili_api_error("获取弹幕服务器失败", code, msg));
         }
 
         let data = body.get("data").ok_or("getDanmuInfo 缺少 data")?;
@@ -1123,5 +1190,54 @@ mod tests {
 
         let events = sink.events.lock().unwrap();
         assert!(events.iter().any(|(e, _)| e == "bilibili-live.gift"));
+    }
+
+    #[test]
+    fn formats_http_404_and_non_json_snippet_errors() {
+        let err_404 = parse_http_json_response(
+            "获取弹幕服务器",
+            reqwest::StatusCode::NOT_FOUND,
+            "<html><body>404 Not Found</body></html>",
+        )
+        .unwrap_err();
+        assert!(err_404.contains("HTTP 404"), "got: {err_404}");
+        assert!(err_404.contains("404 Not Found"), "got: {err_404}");
+
+        let long_html = format!("<html>{}</html>", "x".repeat(300));
+        let err_non_json = parse_http_json_response(
+            "获取弹幕服务器",
+            reqwest::StatusCode::OK,
+            &long_html,
+        )
+        .unwrap_err();
+        assert!(err_non_json.contains("HTTP 200"), "got: {err_non_json}");
+        assert!(err_non_json.contains("…"), "expected truncation: {err_non_json}");
+        assert!(err_non_json.contains("<html>"), "got: {err_non_json}");
+    }
+
+    #[test]
+    fn formats_352_risk_error_and_merges_buvid3_cookie() {
+        let err_352 = format_bili_api_error("获取弹幕服务器失败", -352, "风控拦截");
+        assert!(err_352.contains("-352"), "got: {err_352}");
+        assert!(err_352.contains("插件设置"), "got: {err_352}");
+        assert!(err_352.contains("Cookie"), "got: {err_352}");
+
+        let other = format_bili_api_error("获取弹幕服务器失败", -400, "参数错误");
+        assert_eq!(other, "获取弹幕服务器失败（code=-400）：参数错误");
+
+        assert_eq!(
+            merge_cookie_with_buvid3(None, Some("B3-VAL")).as_deref(),
+            Some("buvid3=B3-VAL")
+        );
+        assert_eq!(
+            merge_cookie_with_buvid3(Some("SESSDATA=abc; bili_jct=xyz;"), Some("B3-VAL"))
+                .as_deref(),
+            Some("SESSDATA=abc; bili_jct=xyz; buvid3=B3-VAL")
+        );
+        assert_eq!(
+            merge_cookie_with_buvid3(Some("SESSDATA=abc; buvid3=KEEP"), Some("B3-NEW"))
+                .as_deref(),
+            Some("SESSDATA=abc; buvid3=KEEP")
+        );
     }
 }

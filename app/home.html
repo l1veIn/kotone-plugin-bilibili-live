@@ -90,7 +90,25 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
   padding: 12px 14px; margin-bottom: 12px;
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
 }
-.connect-bar .input { width: 200px; }
+.connect-bar .input { width: 270px; max-width: 100%; }
+.guide-card {
+  background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  padding: 10px 14px; margin-bottom: 12px;
+}
+.guide-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.guide-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.guide-toggle {
+  border: 1px solid var(--border); background: var(--bg); color: var(--muted);
+  padding: 2px 9px; border-radius: 999px; font-size: 12px; cursor: pointer;
+}
+.guide-toggle:hover { background: var(--bg3); color: var(--text); }
+.guide-steps {
+  margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px;
+  font-size: var(--sm); color: var(--muted); line-height: 1.5;
+}
+.guide-steps li strong { color: var(--text); }
 .room-title { font-size: 14px; font-weight: 600; flex: 1; min-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .banner {
   background: var(--danger-bg); border: 1px solid var(--danger); border-radius: var(--radius-lg);
@@ -273,10 +291,31 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
     sendText: "",
     busy: "",
     toast: "",
-    toastErr: false
+    toastErr: false,
+    guideOpen: true,
+    guideToggled: false,
+    lastSnapshot: ""
   };
 
   var root = document.getElementById("app");
+
+  function isInputFocused() {
+    var active = document.activeElement;
+    return Boolean(active && active.tagName === "INPUT" && root.contains(active));
+  }
+
+  function normalizeRoomInput(raw) {
+    var s = String(raw || "").trim();
+    if (!s) return "";
+    if (/^\d+$/.test(s)) return s;
+    var base = s.split(/[?#]/)[0].replace(/\/+$/, "");
+    var m = base.match(/live\.bilibili\.com\/(?:.*\/)?(\d+)$/i);
+    return m ? m[1] : s;
+  }
+
+  function buildSnapshotKey(status, items, kind) {
+    return JSON.stringify({ status: status, items: items, kind: kind });
+  }
 
   function setToast(msg, isErr) {
     ui.toast = msg || "";
@@ -284,28 +323,47 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
     render();
   }
 
-  function refreshAll() {
+  function refreshAll(isPoll) {
+    var reqKind = ui.kind;
     return Promise.all([
       callTool("bilibili-live.status", {}),
-      callTool("bilibili-live.recent", { kind: ui.kind, limit: 50 })
+      callTool("bilibili-live.recent", { kind: reqKind, limit: 50 })
     ]).then(function (results) {
-      if (results[0] && results[0].structuredContent) {
-        ui.status = results[0].structuredContent;
-        if (!ui.roomInput && ui.status.roomId) {
-          ui.roomInput = String(ui.status.roomId);
-        }
+      var nextStatus = (results[0] && results[0].structuredContent) ? results[0].structuredContent : ui.status;
+      var nextItems = (results[1] && results[1].structuredContent && Array.isArray(results[1].structuredContent.items))
+        ? results[1].structuredContent.items
+        : ui.items;
+      var nextSnapshot = buildSnapshotKey(nextStatus, nextItems, reqKind);
+      var inputFocused = isInputFocused();
+
+      ui.status = nextStatus;
+      ui.items = nextItems;
+      if (!inputFocused && !ui.roomInput && ui.status.roomId) {
+        ui.roomInput = String(ui.status.roomId);
       }
-      if (results[1] && results[1].structuredContent && Array.isArray(results[1].structuredContent.items)) {
-        ui.items = results[1].structuredContent.items;
+      if (!ui.guideToggled && ui.status.connected) {
+        ui.guideOpen = false;
       }
+
+      if (isPoll && inputFocused) {
+        return;
+      }
+      if (isPoll && nextSnapshot === ui.lastSnapshot) {
+        return;
+      }
+      ui.lastSnapshot = nextSnapshot;
       render();
     }, function (err) {
+      if (isPoll && isInputFocused()) {
+        return;
+      }
       setToast(err.message, true);
     });
   }
 
   function handleConnect() {
-    var rid = ui.roomInput.trim();
+    var rid = normalizeRoomInput(ui.roomInput);
+    if (rid) ui.roomInput = rid;
     ui.busy = "connect";
     ui.toast = "";
     render();
@@ -314,7 +372,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
       ui.busy = "";
       ui.toast = resultText(res);
       ui.toastErr = false;
-      return refreshAll();
+      return refreshAll(false);
     }, function (err) {
       ui.busy = "";
       setToast(err.message, true);
@@ -329,7 +387,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
       ui.busy = "";
       ui.toast = resultText(res);
       ui.toastErr = false;
-      return refreshAll();
+      return refreshAll(false);
     }, function (err) {
       ui.busy = "";
       setToast(err.message, true);
@@ -348,7 +406,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
       ui.sendText = "";
       ui.toast = resultText(res);
       ui.toastErr = false;
-      return refreshAll();
+      return refreshAll(false);
     }, function (err) {
       ui.busy = "";
       setToast(err.message, true);
@@ -399,6 +457,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
   function render() {
     var s = ui.status;
     var connected = Boolean(s.connected);
+    ui.lastSnapshot = buildSnapshotKey(ui.status, ui.items, ui.kind);
     var activeElem = document.activeElement;
     var focusId = activeElem && activeElem.id ? activeElem.id : "";
     root.textContent = "";
@@ -413,16 +472,47 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
       el("span", { class: "badge " + (s.liveStatus === "LIVE" ? "live" : ""), text: liveLabel(s.liveStatus) }),
       s.roomId ? el("span", { class: "ver", text: "#" + s.roomId }) : null,
       el("span", { class: "spacer" }),
-      el("button", { type: "button", class: "btn", text: t("刷新"), onclick: function () { refreshAll(); } }),
-      el("button", { type: "button", class: "btn", text: t("设置"), onclick: openSettings })
+      el("button", { type: "button", class: "btn", text: t("刷新"), onclick: function () { refreshAll(false); } }),
+      el("button", { type: "button", class: "btn", text: t("插件设置"), onclick: openSettings })
     ]);
     root.appendChild(header);
+
+    var guideCard = el("div", { class: "guide-card" }, [
+      el("div", { class: "guide-head" }, [
+        el("span", { class: "guide-title", text: t("使用引导") }),
+        el("button", {
+          type: "button",
+          class: "guide-toggle",
+          text: ui.guideOpen ? t("收起引导") : t("展开引导"),
+          onclick: function () {
+            ui.guideToggled = true;
+            ui.guideOpen = !ui.guideOpen;
+            render();
+          }
+        })
+      ]),
+      ui.guideOpen ? el("ul", { class: "guide-steps" }, [
+        el("li", null, [
+          el("strong", { text: t("1. 填房间号") + "：" }),
+          document.createTextNode(t("打开 B站直播间网页（例如 live.bilibili.com/21645318），复制末尾数字（短号或长号均可）或直接粘贴完整网址，插件会自动换取真实房间号。"))
+        ]),
+        el("li", null, [
+          el("strong", { text: t("2. 连接直播间") + "：" }),
+          document.createTextNode(t("点「连接」即可接收实时弹幕、SC、礼物与上舰（只看直播间无需 Cookie；如需发送弹幕、查看完整用户名或遇到 -352 风控，点「插件设置」填入浏览器 Cookie）。"))
+        ]),
+        el("li", null, [
+          el("strong", { text: t("3. 副驾自动化") + "：" }),
+          document.createTextNode(t("在 Kotone 左侧「自动化」页开关 SC 播报、礼物/上舰感谢、SC 点歌与 AI 嘴替回复。"))
+        ])
+      ]) : null
+    ]);
+    root.appendChild(guideCard);
 
     var roomInput = el("input", {
       id: "room-input",
       type: "text",
       class: "input",
-      placeholder: t("输入直播间号（支持短号）"),
+      placeholder: t("房间号（如 21645318）或直播间网址"),
       value: ui.roomInput,
       oninput: function (e) { ui.roomInput = e.target.value; }
     });
@@ -479,7 +569,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
         class: "tab",
         "aria-selected": String(ui.kind === tab.id),
         text: tab.label,
-        onclick: function () { ui.kind = tab.id; refreshAll(); }
+        onclick: function () { ui.kind = tab.id; refreshAll(false); }
       });
     })));
 
@@ -528,7 +618,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
   function startPolling() {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(function () {
-      if (!document.hidden && !ui.busy) refreshAll();
+      if (!document.hidden && !ui.busy && !isInputFocused()) refreshAll(true);
     }, 2500);
   }
 
@@ -555,7 +645,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
     notify("ui/notifications/initialized", {});
     render();
     new ResizeObserver(reportSize).observe(document.documentElement);
-    refreshAll();
+    refreshAll(false);
     startPolling();
   }, function () {
     root.textContent = t("这是一个 MCP App 页面，请在支持 MCP Apps 的宿主（如 Kotone）中打开。");

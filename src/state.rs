@@ -33,21 +33,53 @@ impl Default for BiliConfig {
     }
 }
 
-pub fn parse_room_id_value(v: &Value) -> Option<u64> {
+/// 解析数字、数字字符串或 `live.bilibili.com` 直播间网址中的房间号。
+pub fn parse_room_id_input(v: &Value) -> Result<Option<u64>, String> {
+    if v.is_null() {
+        return Ok(None);
+    }
     if let Some(n) = v.as_u64() {
-        return (n > 0).then_some(n);
+        return if n > 0 {
+            Ok(Some(n))
+        } else {
+            Err("直播间号必须是大于 0 的正整数".to_string())
+        };
+    }
+    if v.is_number() {
+        return Err("直播间号格式不正确，请传入正整数或 B站直播间网址".to_string());
     }
     if let Some(s) = v.as_str() {
         let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            if let Ok(n) = trimmed.parse::<u64>() {
-                if n > 0 {
-                    return Some(n);
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if trimmed.chars().all(|c| c.is_ascii_digit()) {
+            return match trimmed.parse::<u64>() {
+                Ok(n) if n > 0 => Ok(Some(n)),
+                _ => Err("直播间号必须是大于 0 的数字".to_string()),
+            };
+        }
+        let base = trimmed
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(trimmed)
+            .trim_end_matches('/');
+        if base.contains("live.bilibili.com/") {
+            if let Some(seg) = base.rsplit('/').next() {
+                if !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()) {
+                    if let Ok(n) = seg.parse::<u64>() {
+                        if n > 0 {
+                            return Ok(Some(n));
+                        }
+                    }
                 }
             }
         }
+        return Err(
+            "参数 roomId 格式不正确，请传入直播间号（如 21645318）或 B站直播间网址".to_string(),
+        );
     }
-    None
+    Err("参数 roomId 格式不正确，请传入数字、数字字符串或 B站直播间网址".to_string())
 }
 
 impl BiliConfig {
@@ -55,10 +87,8 @@ impl BiliConfig {
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
         if let Ok(room) = std::env::var("BILI_ROOM_ID") {
-            if let Ok(n) = room.trim().parse::<u64>() {
-                if n > 0 {
-                    cfg.room_id = Some(n);
-                }
+            if let Ok(Some(n)) = parse_room_id_input(&Value::String(room)) {
+                cfg.room_id = Some(n);
             }
         }
         if let Ok(cookie) = std::env::var("BILI_COOKIE") {
@@ -98,7 +128,7 @@ impl BiliConfig {
         open_code: Option<String>,
     ) {
         if let Some(v) = values.get("room_id") {
-            self.room_id = parse_room_id_value(v);
+            self.room_id = parse_room_id_input(v).ok().flatten();
         }
         if let Some(v) = values.get("open_app_id").and_then(Value::as_str) {
             let trimmed = v.trim();
@@ -283,5 +313,40 @@ mod tests {
         assert_eq!(cfg.rate_limit_per_sec, 20);
         assert_eq!(cfg.banned_words, "刷屏,广告");
         assert_eq!(cfg.cookie.as_deref(), Some("SESSDATA=x; bili_jct=y"));
+    }
+
+    #[test]
+    fn parses_flexible_room_id_inputs() {
+        assert_eq!(parse_room_id_input(&json!(null)), Ok(None));
+        assert_eq!(parse_room_id_input(&json!("")), Ok(None));
+        assert_eq!(parse_room_id_input(&json!("  ")), Ok(None));
+        assert_eq!(parse_room_id_input(&json!(6)), Ok(Some(6)));
+        assert_eq!(parse_room_id_input(&json!("21645318")), Ok(Some(21645318)));
+        assert_eq!(parse_room_id_input(&json!(" 6 ")), Ok(Some(6)));
+        assert_eq!(
+            parse_room_id_input(&json!("https://live.bilibili.com/21645318?live_from=71001")),
+            Ok(Some(21645318))
+        );
+        assert_eq!(
+            parse_room_id_input(&json!("http://live.bilibili.com/6/#top")),
+            Ok(Some(6))
+        );
+        assert_eq!(
+            parse_room_id_input(&json!("live.bilibili.com/blanc/21645318?liteVersion=true")),
+            Ok(Some(21645318))
+        );
+        assert!(parse_room_id_input(&json!(0)).is_err());
+        assert!(parse_room_id_input(&json!("0")).is_err());
+        assert!(parse_room_id_input(&json!(-1)).is_err());
+        assert!(parse_room_id_input(&json!("not-a-room")).is_err());
+        assert!(parse_room_id_input(&json!("https://live.bilibili.com/")).is_err());
+
+        let mut cfg = BiliConfig::default();
+        let vals: Map<String, Value> = serde_json::from_value(json!({
+            "room_id": "https://live.bilibili.com/21645318?live_from=1"
+        }))
+        .unwrap();
+        cfg.apply_kotone_settings(&vals, None, None);
+        assert_eq!(cfg.room_id, Some(21645318));
     }
 }

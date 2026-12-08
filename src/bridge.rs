@@ -59,6 +59,16 @@ impl BridgeClient {
         }
     }
 
+    pub fn shutdown_pending(&self) {
+        let mut map = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        for (_, tx) in map.drain() {
+            let _ = tx.send(Err(BridgeError {
+                code: -32060,
+                message: "stdio closed".to_string(),
+            }));
+        }
+    }
+
     pub fn enable_kotone(&self) {
         self.kotone_enabled.store(true, Ordering::SeqCst);
     }
@@ -295,6 +305,8 @@ where
     }
 
     bili.shutdown();
+    bili.clear_sink();
+    bridge.shutdown_pending();
     if let Some(handle) = worker_handle {
         handle.abort();
     }

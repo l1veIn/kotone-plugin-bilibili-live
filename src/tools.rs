@@ -71,9 +71,18 @@ fn disconnect(client: &BiliClient) -> ToolOutcome {
 
 fn status(client: &BiliClient) -> ToolOutcome {
     let snap = client.state_snapshot();
+    let mode = if snap.logged_in {
+        match (&snap.account_name, snap.own_room_id) {
+            (Some(name), Some(rid)) => format!("已登录「{name}」（我的直播间 #{rid}）"),
+            (Some(name), None) => format!("已登录「{name}」"),
+            (None, _) => "已登录（Cookie）".to_string(),
+        }
+    } else {
+        "未登录（匿名模式：用户名会打星号脱敏）".to_string()
+    };
     let text = if snap.connected {
         format!(
-            "已连接直播间 #{}（{}），标题：{}，人气 {}，弹幕 {}/分，限流丢弃 {}",
+            "已连接直播间 #{}（{}），{mode}，标题：{}，人气 {}，弹幕 {}/分，限流丢弃 {}",
             snap.room_id.unwrap_or(0),
             snap.live_status,
             snap.title.as_deref().unwrap_or("—"),
@@ -83,9 +92,10 @@ fn status(client: &BiliClient) -> ToolOutcome {
         )
     } else {
         match &snap.last_error {
-            Some(err) => format!("未连接直播间：{err}"),
-            None => "未连接 B站直播间（可调用 bilibili-live.connect 或在设置中填写直播间号）"
-                .to_string(),
+            Some(err) => format!("未连接直播间（{mode}）：{err}"),
+            None => format!(
+                "未连接 B站直播间（{mode}；可扫码登录或输入任意房间号连接）"
+            ),
         }
     };
     Ok(ToolOutput {

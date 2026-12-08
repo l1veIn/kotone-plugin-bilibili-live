@@ -91,6 +91,16 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
 }
 .connect-bar .input { width: 270px; max-width: 100%; }
+.account-card {
+  background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  padding: 10px 14px; margin-bottom: 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.account-meta { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 220px; }
+.account-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.account-note { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.account-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.badge.warn { background: var(--warn-bg); color: var(--warn); }
 .guide-card {
   background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius-lg);
   padding: 10px 14px; margin-bottom: 12px;
@@ -283,7 +293,13 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
       popularity: 0,
       danmakuPerMin: 0,
       droppedCount: 0,
-      lastError: null
+      lastError: null,
+      loggedIn: false,
+      loginStage: "idle",
+      loginMessage: null,
+      accountName: null,
+      accountUid: null,
+      ownRoomId: null
     },
     items: [],
     kind: "all",
@@ -294,7 +310,8 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
     toastErr: false,
     guideOpen: true,
     guideToggled: false,
-    lastSnapshot: ""
+    lastSnapshot: "",
+    pollTimer: null
   };
 
   var root = document.getElementById("app");
@@ -338,8 +355,8 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
 
       ui.status = nextStatus;
       ui.items = nextItems;
-      if (!inputFocused && !ui.roomInput && ui.status.roomId) {
-        ui.roomInput = String(ui.status.roomId);
+      if (!inputFocused && !ui.roomInput && (ui.status.roomId || ui.status.ownRoomId)) {
+        ui.roomInput = String(ui.status.roomId || ui.status.ownRoomId);
       }
       if (!ui.guideToggled && ui.status.connected) {
         ui.guideOpen = false;
@@ -361,14 +378,44 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
     });
   }
 
-  function handleConnect() {
-    var rid = normalizeRoomInput(ui.roomInput);
+  function handleConnect(overrideRoomId) {
+    var rid = overrideRoomId ? String(overrideRoomId) : normalizeRoomInput(ui.roomInput);
     if (rid) ui.roomInput = rid;
     ui.busy = "connect";
     ui.toast = "";
     render();
     var args = rid ? { roomId: rid } : {};
     callTool("bilibili-live.connect", args).then(function (res) {
+      ui.busy = "";
+      ui.toast = resultText(res);
+      ui.toastErr = false;
+      return refreshAll(false);
+    }, function (err) {
+      ui.busy = "";
+      setToast(err.message, true);
+    });
+  }
+
+  function handleLogin() {
+    ui.busy = "login";
+    ui.toast = "";
+    render();
+    callTool("bilibili-live.login", {}).then(function (res) {
+      ui.busy = "";
+      ui.toast = resultText(res);
+      ui.toastErr = false;
+      return refreshAll(false);
+    }, function (err) {
+      ui.busy = "";
+      setToast(err.message, true);
+    });
+  }
+
+  function handleLogout() {
+    ui.busy = "logout";
+    ui.toast = "";
+    render();
+    callTool("bilibili-live.logout", {}).then(function (res) {
       ui.busy = "";
       ui.toast = resultText(res);
       ui.toastErr = false;
@@ -493,12 +540,12 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
       ]),
       ui.guideOpen ? el("ul", { class: "guide-steps" }, [
         el("li", null, [
-          el("strong", { text: t("1. 填房间号") + "：" }),
-          document.createTextNode(t("打开 B站直播间网页（例如 live.bilibili.com/4105503），复制末尾数字（短号或长号均可）或直接粘贴完整网址，插件会自动换取真实房间号。"))
+          el("strong", { text: t("1. 扫码登录或匿名直连") + "：" }),
+          document.createTextNode(t("推荐点下方「扫码登录 B站」用手机扫码：登录信息直接写入系统密码库，并会自动连入你的直播间；也可不登录直接填任意房间号观看（但匿名模式下 B站会对用户名打星号脱敏、无法发弹幕，且较易触发 -352 风控）。"))
         ]),
         el("li", null, [
-          el("strong", { text: t("2. 连接直播间") + "：" }),
-          document.createTextNode(t("点「连接」即可接收实时弹幕、SC、礼物与上舰（只看直播间无需 Cookie；如需发送弹幕、查看完整用户名或遇到 -352 风控，点「插件设置」填入浏览器 Cookie）。"))
+          el("strong", { text: t("2. 填房间号") + "：" }),
+          document.createTextNode(t("打开 B站直播间网页（例如 live.bilibili.com/4105503），复制末尾数字（短号或长号均可）或直接粘贴完整网址，插件会自动换取真实房间号。"))
         ]),
         el("li", null, [
           el("strong", { text: t("3. 副驾自动化") + "：" }),
@@ -507,6 +554,65 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
       ]) : null
     ]);
     root.appendChild(guideCard);
+
+    var accountBadgeCls = s.loggedIn ? "badge ok" : (s.loginStage === "waiting" ? "badge warn" : "badge");
+    var accountBadgeText = s.loggedIn
+      ? (t("已登录") + (s.accountName ? ("：" + s.accountName) : ""))
+      : (s.loginStage === "waiting" ? t("等待扫码登录…") : t("未登录（匿名模式）"));
+    var accountNoteText = s.loginMessage
+      ? s.loginMessage
+      : (s.loggedIn
+        ? (s.ownRoomId
+          ? t("已启用完整用户名与发送弹幕能力。")
+          : t("已启用完整用户名与发送弹幕能力；该账号未开通直播间，请在下方输入任意房间号连接。"))
+        : t("免登录可连接任意直播间，但用户名会打星号脱敏、无法发弹幕且较易触发风控；扫码登录后会自动连接你的直播间并显示完整用户名。"));
+    var ownRoomBtn = (s.loggedIn && s.ownRoomId && (!connected || s.roomId !== s.ownRoomId))
+      ? el("button", {
+          type: "button",
+          class: "btn primary",
+          text: t("连接我的直播间"),
+          disabled: ui.busy === "connect" ? "disabled" : null,
+          onclick: function () { handleConnect(s.ownRoomId); }
+        })
+      : null;
+    var accountCard = el("div", { class: "account-card" }, [
+      el("div", { class: "account-meta" }, [
+        el("div", { class: "account-row" }, [
+          el("span", { class: accountBadgeCls, text: accountBadgeText }),
+          (s.loggedIn && s.ownRoomId)
+            ? el("span", { class: "ver", text: t("我的直播间") + " #" + s.ownRoomId })
+            : null
+        ]),
+        el("div", { class: "account-note", text: accountNoteText })
+      ]),
+      el("div", { class: "account-actions" }, s.loggedIn ? [
+        ownRoomBtn,
+        el("button", {
+          type: "button",
+          class: "btn",
+          text: ui.busy === "logout" ? t("退出中…") : t("退出登录"),
+          disabled: ui.busy === "logout" ? "disabled" : null,
+          onclick: handleLogout
+        })
+      ] : [
+        el("button", {
+          type: "button",
+          class: "btn primary",
+          text: ui.busy === "login"
+            ? t("打开中…")
+            : (s.loginStage === "waiting" ? t("重新打开登录窗") : t("扫码登录 B站")),
+          disabled: ui.busy === "login" ? "disabled" : null,
+          onclick: handleLogin
+        }),
+        el("button", {
+          type: "button",
+          class: "btn",
+          text: t("手动填 Cookie"),
+          onclick: openSettings
+        })
+      ])
+    ]);
+    root.appendChild(accountCard);
 
     var roomInput = el("input", {
       id: "room-input",
@@ -521,7 +627,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
       class: "btn primary",
       text: ui.busy === "connect" ? t("连接中…") : t("连接"),
       disabled: ui.busy === "connect" ? "disabled" : null,
-      onclick: handleConnect
+      onclick: function () { handleConnect(); }
     });
     var disconnectBtn = connected ? el("button", {
       type: "button",
@@ -614,12 +720,19 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
     reportSize();
   }
 
-  var pollTimer = null;
+  function scheduleNextPoll() {
+    if (ui.pollTimer) { clearTimeout(ui.pollTimer); ui.pollTimer = null; }
+    var delay = (ui.status && ui.status.loginStage === "waiting") ? 1500 : 2500;
+    ui.pollTimer = setTimeout(function () {
+      if (!document.hidden && !ui.busy && !isInputFocused()) {
+        refreshAll(true).then(scheduleNextPoll, scheduleNextPoll);
+      } else {
+        scheduleNextPoll();
+      }
+    }, delay);
+  }
   function startPolling() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(function () {
-      if (!document.hidden && !ui.busy && !isInputFocused()) refreshAll(true);
-    }, 2500);
+    scheduleNextPoll();
   }
 
   handlers["ui/notifications/host-context-changed"] = function (params) {
@@ -627,7 +740,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
     render();
   };
   handlers["ui/resource-teardown"] = function () {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (ui.pollTimer) { clearTimeout(ui.pollTimer); ui.pollTimer = null; }
     return {};
   };
 

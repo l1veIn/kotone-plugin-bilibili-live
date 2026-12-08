@@ -144,6 +144,8 @@ async fn mcp_initialize_tools_and_resources_end_to_end() {
     assert_eq!(
         names,
         vec![
+            "bilibili-live.login",
+            "bilibili-live.logout",
             "bilibili-live.connect",
             "bilibili-live.disconnect",
             "bilibili-live.status",

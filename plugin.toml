@@ -3,10 +3,26 @@ kotone = ">=0.2"
 bridge_api = 1
 id = "bilibili-live"
 name = "B站直播副驾"
-version = "0.2.2"
+version = "0.2.3"
 description = "连接 B站直播间，实时接收弹幕、醒目留言、礼物与上舰事件，支持播报、点歌联动与自动发弹幕回复"
 activation = "always"
 uses = ["music"]
+
+[[tools]]
+name = "bilibili-live.login"
+title = "扫码登录 B站"
+description = "弹出 B站无痕登录窗口供手机扫码；登录成功后自动将登录信息写入系统密码库并尝试自动连入账号本人的直播间（未登录也可匿名看弹幕，但用户名会打星号脱敏且较易触发风控）。"
+effect = "local"
+visible_to = ["companion", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
+
+[[tools]]
+name = "bilibili-live.logout"
+title = "退出 B站登录"
+description = "退出当前已保存的 B站账号并切换回匿名模式（清空已存 Cookie；仍可看弹幕，但用户名会打星号脱敏、不能发弹幕且较易触发风控）。"
+effect = "local"
+visible_to = ["companion", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
 
 [[tools]]
 name = "bilibili-live.connect"
@@ -92,7 +108,7 @@ version = 1
 id = "room_id"
 type = "string"
 label = "直播间号"
-description = "支持短号（如 6）、长号（如 4105503）或网址末尾数字，仅观看弹幕无需登录"
+description = "支持短号（如 6）、长号（如 4105503）或网址末尾数字；扫码登录后若未填写会自动填入本人直播间号，不登录也可观看但用户名会打星号且较易风控"
 default = ""
 tags = ["B站", "直播间", "房间号"]
 

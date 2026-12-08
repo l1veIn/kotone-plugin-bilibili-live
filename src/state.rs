@@ -150,6 +150,58 @@ impl BiliConfig {
     }
 }
 
+/// 已登录的 B站账号及本人直播间信息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProfile {
+    pub uid: u64,
+    pub name: String,
+    pub own_room_id: Option<u64>,
+}
+
+/// 从 `room/v1/Room/getRoomInfoOld` 响应中解析主播本人直播间号（仅在已开通直播间时返回 `Some`）。
+pub fn parse_own_room_id(body: &Value) -> Option<u64> {
+    if body.get("code").and_then(Value::as_i64) != Some(0) {
+        return None;
+    }
+    let data = body.get("data")?;
+    if data.get("roomStatus").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    data.get("roomid").and_then(Value::as_u64).filter(|&id| id > 0)
+}
+
+/// 从 WebView 返回的 `(name, value)` 列表中提取发送弹幕与连接直播所需的标准 Cookie 串；缺少 `SESSDATA` 时返回 `None`。
+pub fn build_cookie_header_from_pairs(cookies: &[(String, String)]) -> Option<String> {
+    const KEYS: [&str; 7] = [
+        "SESSDATA",
+        "bili_jct",
+        "DedeUserID",
+        "DedeUserID__ckMd5",
+        "buvid3",
+        "buvid4",
+        "sid",
+    ];
+    let mut parts = Vec::new();
+    let mut has_sessdata = false;
+    for key in KEYS {
+        if let Some((_, val)) = cookies
+            .iter()
+            .rev()
+            .find(|(name, value)| name.trim() == key && !value.trim().is_empty())
+        {
+            if key == "SESSDATA" {
+                has_sessdata = true;
+            }
+            parts.push(format!("{key}={}", val.trim()));
+        }
+    }
+    if !has_sessdata {
+        return None;
+    }
+    Some(parts.join("; "))
+}
+
 /// 从 B站 Cookie 字符串中提取指定键值（例如 `SESSDATA`、`bili_jct`、`buvid3`）。
 pub fn parse_cookie_field(cookie: &str, name: &str) -> Option<String> {
     for part in cookie.split(';') {
@@ -222,6 +274,12 @@ pub struct BiliState {
     pub danmaku_per_min: u64,
     pub dropped_count: u64,
     pub last_error: Option<String>,
+    pub logged_in: bool,
+    pub login_stage: String,
+    pub login_message: Option<String>,
+    pub account_name: Option<String>,
+    pub account_uid: Option<u64>,
+    pub own_room_id: Option<u64>,
 }
 
 impl Default for BiliState {
@@ -235,6 +293,12 @@ impl Default for BiliState {
             danmaku_per_min: 0,
             dropped_count: 0,
             last_error: None,
+            logged_in: false,
+            login_stage: "idle".to_string(),
+            login_message: None,
+            account_name: None,
+            account_uid: None,
+            own_room_id: None,
         }
     }
 }
@@ -253,7 +317,7 @@ impl BiliState {
         })
     }
 
-    /// 导出给 `bilibili-live.status` 与 MCP App 页面的完整状态（含 `lastError`）。
+    /// 导出给 `bilibili-live.status` 与 MCP App 页面的完整状态（含 `lastError` 与账号登录状态）。
     pub fn to_status_json(&self) -> Value {
         json!({
             "connected": self.connected,
@@ -264,6 +328,12 @@ impl BiliState {
             "danmakuPerMin": self.danmaku_per_min,
             "droppedCount": self.dropped_count,
             "lastError": self.last_error,
+            "loggedIn": self.logged_in,
+            "loginStage": self.login_stage,
+            "loginMessage": self.login_message,
+            "accountName": self.account_name,
+            "accountUid": self.account_uid,
+            "ownRoomId": self.own_room_id,
         })
     }
 }
@@ -348,5 +418,41 @@ mod tests {
         .unwrap();
         cfg.apply_kotone_settings(&vals, None, None);
         assert_eq!(cfg.room_id, Some(21645318));
+    }
+
+    #[test]
+    fn builds_cookie_header_and_parses_own_room_id() {
+        let missing_sess = vec![
+            ("bili_jct".to_string(), "csrf1".to_string()),
+            ("buvid3".to_string(), "buv1".to_string()),
+        ];
+        assert_eq!(build_cookie_header_from_pairs(&missing_sess), None);
+
+        let pairs = vec![
+            ("unrelated".to_string(), "ignored".to_string()),
+            ("SESSDATA".to_string(), "old_sess".to_string()),
+            ("SESSDATA".to_string(), "real_sess%2C1".to_string()),
+            ("bili_jct".to_string(), "csrf_tok".to_string()),
+            ("buvid3".to_string(), "buvid_3".to_string()),
+            ("DedeUserID".to_string(), "123456".to_string()),
+        ];
+        let header = build_cookie_header_from_pairs(&pairs).unwrap();
+        assert_eq!(
+            header,
+            "SESSDATA=real_sess%2C1; bili_jct=csrf_tok; DedeUserID=123456; buvid3=buvid_3"
+        );
+
+        let live_own = json!({
+            "code": 0,
+            "data": { "roomStatus": 1, "roomid": 4105503 }
+        });
+        assert_eq!(parse_own_room_id(&live_own), Some(4105503));
+
+        let no_room = json!({
+            "code": 0,
+            "data": { "roomStatus": 0, "roomid": 0 }
+        });
+        assert_eq!(parse_own_room_id(&no_room), None);
+        assert_eq!(parse_own_room_id(&json!({ "code": -101 })), None);
     }
 }

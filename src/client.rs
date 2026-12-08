@@ -16,7 +16,10 @@ use crate::codec::{
     decode_frames, encode_auth, encode_heartbeat, parse_command, DecodedFrame, LiveCommand,
 };
 use crate::filter::{BannedWordFilter, DanmakuRateTracker, GiftComboAggregator, RateLimiter};
-use crate::state::{parse_cookie_field, push_recent, BiliConfig, BiliState, FeedEntry, FeedKind};
+use crate::state::{
+    parse_cookie_field, parse_own_room_id, push_recent, AccountProfile, BiliConfig, BiliState,
+    FeedEntry, FeedKind,
+};
 use crate::wbi::{extract_key_stem, sign_wbi};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -106,6 +109,7 @@ struct Inner {
     desired_room_id: Option<u64>,
     generation: u64,
     worker: Option<JoinHandle<()>>,
+    login_task: Option<JoinHandle<()>>,
 }
 
 #[derive(Clone)]
@@ -154,10 +158,22 @@ fn live_status_str(code: u64) -> String {
     }
 }
 
+fn has_valid_sessdata(cookie: Option<&str>) -> bool {
+    cookie
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|c| parse_cookie_field(c, "SESSDATA"))
+        .is_some()
+}
+
 impl BiliClient {
     pub fn new(config: BiliConfig) -> Self {
         let banned_filter = BannedWordFilter::from_config_str(&config.banned_words);
         let rate_limiter = RateLimiter::new(config.rate_limit_per_sec);
+        let init_state = BiliState {
+            logged_in: has_valid_sessdata(config.cookie.as_deref()),
+            ..Default::default()
+        };
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .timeout(Duration::from_secs(12))
@@ -166,7 +182,7 @@ impl BiliClient {
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 config,
-                state: BiliState::default(),
+                state: init_state,
                 recent_feed: VecDeque::new(),
                 banned_filter,
                 rate_limiter,
@@ -176,6 +192,7 @@ impl BiliClient {
                 desired_room_id: None,
                 generation: 0,
                 worker: None,
+                login_task: None,
             })),
             http,
         }
@@ -201,7 +218,140 @@ impl BiliClient {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         inner.banned_filter = BannedWordFilter::from_config_str(&cfg.banned_words);
         inner.rate_limiter.set_limit(cfg.rate_limit_per_sec);
+        let logged_in = has_valid_sessdata(cfg.cookie.as_deref());
+        inner.state.logged_in = logged_in;
+        if !logged_in {
+            inner.state.account_name = None;
+            inner.state.account_uid = None;
+            inner.state.own_room_id = None;
+            if inner.state.login_stage == "done" {
+                inner.state.login_stage = "idle".to_string();
+                inner.state.login_message = None;
+            }
+        }
         inner.config = cfg;
+    }
+
+    pub fn has_login_cookie(&self) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        has_valid_sessdata(inner.config.cookie.as_deref())
+    }
+
+    pub fn has_account_profile(&self) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.state.account_uid.is_some()
+    }
+
+    pub fn set_login_state(&self, stage: &str, message: Option<String>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.state.login_stage = stage.to_string();
+        inner.state.login_message = message;
+    }
+
+    pub fn set_account_profile(&self, profile: AccountProfile) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.state.logged_in = true;
+        inner.state.account_uid = Some(profile.uid);
+        inner.state.account_name = Some(profile.name);
+        inner.state.own_room_id = profile.own_room_id;
+    }
+
+    pub fn clear_account_profile(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.config.cookie = None;
+        inner.state.logged_in = false;
+        inner.state.login_stage = "idle".to_string();
+        inner.state.login_message = None;
+        inner.state.account_uid = None;
+        inner.state.account_name = None;
+        inner.state.own_room_id = None;
+    }
+
+    pub fn replace_login_task(&self, handle: JoinHandle<()>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(old) = inner.login_task.replace(handle) {
+            old.abort();
+        }
+    }
+
+    pub fn cancel_login_task(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(old) = inner.login_task.take() {
+            old.abort();
+        }
+    }
+
+    /// 使用给定 Cookie 查询 B站账号 UID、昵称以及名下直播间号。
+    pub async fn fetch_account_profile(&self, cookie: &str) -> Result<AccountProfile, String> {
+        let nav_resp = self
+            .http
+            .get("https://api.bilibili.com/x/web-interface/nav")
+            .header("Referer", "https://www.bilibili.com/")
+            .header("Cookie", cookie)
+            .send()
+            .await
+            .map_err(|e| format!("查询 B站登录账号失败：{e}"))?;
+        let nav_body = read_json_response(nav_resp, "查询 B站登录账号").await?;
+        let code = nav_body.get("code").and_then(Value::as_i64).unwrap_or(-1);
+        if code != 0 {
+            let msg = nav_body
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("未登录或 Cookie 已失效");
+            return Err(format_bili_api_error("查询 B站登录账号失败", code, msg));
+        }
+        let data = nav_body.get("data").ok_or("nav 响应缺少 data")?;
+        if data.get("isLogin").and_then(Value::as_bool) != Some(true) {
+            return Err("B站账号未登录或登录已过期".to_string());
+        }
+        let uid = data
+            .get("mid")
+            .and_then(Value::as_u64)
+            .filter(|&u| u > 0)
+            .ok_or("未获取到 B站账号 UID")?;
+        let name = data
+            .get("uname")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("UID {uid}"));
+
+        let room_url = format!("https://api.live.bilibili.com/room/v1/Room/getRoomInfoOld?mid={uid}");
+        let own_room_id = match self
+            .http
+            .get(&room_url)
+            .header("Referer", "https://live.bilibili.com/")
+            .header("Cookie", cookie)
+            .send()
+            .await
+        {
+            Ok(resp) => match read_json_response(resp, "查询名下直播间").await {
+                Ok(room_body) => parse_own_room_id(&room_body),
+                Err(_) => None,
+            },
+            Err(_) => None,
+        };
+
+        Ok(AccountProfile {
+            uid,
+            name,
+            own_room_id,
+        })
+    }
+
+    /// 若已配置 Cookie 但尚未拉取账号昵称与名下直播间，后台静默补全。
+    pub async fn hydrate_account_profile(&self) {
+        let cookie_opt = self.config().cookie;
+        let Some(cookie) = cookie_opt.filter(|c| has_valid_sessdata(Some(c))) else {
+            return;
+        };
+        if let Ok(profile) = self.fetch_account_profile(&cookie).await {
+            let same_cookie = self.config().cookie.as_deref() == Some(cookie.as_str());
+            if same_cookie {
+                self.set_account_profile(profile);
+            }
+        }
     }
 
     pub fn state_snapshot(&self) -> BiliState {
@@ -359,6 +509,7 @@ impl BiliClient {
     }
 
     pub fn shutdown(&self) {
+        self.cancel_login_task();
         let _ = self.disconnect();
     }
 

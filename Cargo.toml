@@ -1,6 +1,6 @@
 [package]
 name = "kotone-plugin-bilibili-live"
-version = "0.2.2"
+version = "0.2.3"
 description = "Kotone 插件：B站直播副驾（弹幕/SC/礼物/上舰实时流、点歌联动与 AI 嘴替回复）"
 edition = "2021"
 rust-version = "1.88"

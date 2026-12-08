@@ -76,7 +76,7 @@ pub fn parse_room_id_input(v: &Value) -> Result<Option<u64>, String> {
             }
         }
         return Err(
-            "参数 roomId 格式不正确，请传入直播间号（如 21645318）或 B站直播间网址".to_string(),
+            "参数 roomId 格式不正确，请传入直播间号（如 4105503）或 B站直播间网址".to_string(),
         );
     }
     Err("参数 roomId 格式不正确，请传入数字、数字字符串或 B站直播间网址".to_string())

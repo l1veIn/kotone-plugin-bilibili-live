@@ -3,7 +3,7 @@ kotone = ">=0.2"
 bridge_api = 1
 id = "bilibili-live"
 name = "B站直播副驾"
-version = "0.2.1"
+version = "0.2.2"
 description = "连接 B站直播间，实时接收弹幕、醒目留言、礼物与上舰事件，支持播报、点歌联动与自动发弹幕回复"
 activation = "always"
 uses = ["music"]
@@ -92,7 +92,7 @@ version = 1
 id = "room_id"
 type = "string"
 label = "直播间号"
-description = "支持短号（如 6）、长号（如 21645318）或网址末尾数字，仅观看弹幕无需登录"
+description = "支持短号（如 6）、长号（如 4105503）或网址末尾数字，仅观看弹幕无需登录"
 default = ""
 tags = ["B站", "直播间", "房间号"]
 

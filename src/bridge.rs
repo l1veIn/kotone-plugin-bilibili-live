@@ -357,8 +357,16 @@ fn handle_notification(
 async fn sync_kotone_settings(bridge: &BridgeClient, bili: &BiliClient) {
     let mut cfg = bili.config();
     let values = bridge.settings_get().await.ok();
-    let cookie = bridge.secret_get("cookie").await.ok().flatten();
-    let open_code = bridge.secret_get("open_code").await.ok().flatten();
+    let cookie = match bridge.secret_get("cookie").await {
+        Ok(Some(v)) => Some(v),
+        Ok(None) => Some(String::new()),
+        Err(_) => None,
+    };
+    let open_code = match bridge.secret_get("open_code").await {
+        Ok(Some(v)) => Some(v),
+        Ok(None) => Some(String::new()),
+        Err(_) => None,
+    };
     if let Some(vals) = values {
         cfg.apply_kotone_settings(&vals, cookie, open_code);
         bili.update_config(cfg);

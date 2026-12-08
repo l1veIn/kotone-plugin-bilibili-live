@@ -494,7 +494,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
       ui.guideOpen ? el("ul", { class: "guide-steps" }, [
         el("li", null, [
           el("strong", { text: t("1. 填房间号") + "：" }),
-          document.createTextNode(t("打开 B站直播间网页（例如 live.bilibili.com/21645318），复制末尾数字（短号或长号均可）或直接粘贴完整网址，插件会自动换取真实房间号。"))
+          document.createTextNode(t("打开 B站直播间网页（例如 live.bilibili.com/4105503），复制末尾数字（短号或长号均可）或直接粘贴完整网址，插件会自动换取真实房间号。"))
         ]),
         el("li", null, [
           el("strong", { text: t("2. 连接直播间") + "：" }),
@@ -512,7 +512,7 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
       id: "room-input",
       type: "text",
       class: "input",
-      placeholder: t("房间号（如 21645318）或直播间网址"),
+      placeholder: t("房间号（如 4105503）或直播间网址"),
       value: ui.roomInput,
       oninput: function (e) { ui.roomInput = e.target.value; }
     });

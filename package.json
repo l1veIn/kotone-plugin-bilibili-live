@@ -1,6 +1,6 @@
 {
   "name": "@kotone-plugins/bilibili-live",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "连接 B站直播间，实时接收弹幕、醒目留言、礼物与上舰事件，支持播报、点歌联动与自动发弹幕回复",
   "license": "MIT",
   "kotone": {
